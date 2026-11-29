@@ -16,7 +16,7 @@ local STACK_SIZE = 99
 local MAX_MENU_ATTEMPTS = 3
 local MENU_TIMEOUT = 5
 local STEP_TIMEOUT = 5
-local DELIVERY_TIMEOUT = 10
+local DELIVERY_TIMEOUT = 30
 local RETRY_DELAY = 2
 local PURCHASE_DELAY = 2
 
@@ -338,14 +338,16 @@ function Runner:on_incoming(id, data, injected, blocked)
             self:_finish('Inventory unavailable while checking Unity menu', false)
             return true
         end
-        local remaining = self.requested and (self.requested - self.total) or STACK_SIZE
-        local qty = math.min(STACK_SIZE, math.floor(math.min(self.accolades, allowance) / COST), room, remaining)
+        local remaining = self.requested and (self.requested - self.total) or math.huge
+        -- Stack size limits individual slots, not the Unity purchase quantity.
+        local qty = math.min(math.floor(math.min(self.accolades, allowance) / COST), room, remaining)
         if qty < 1 then
             self:_finish(string.format('No more Prize Powder affordable/allowed (accolades=%d, weekly remaining=%d, room=%d)',
                 self.accolades, allowance, room), true)
             return true
         end
         self.batch = qty
+        self:_say(string.format('Requesting %d Prize Powder in one purchase.', qty))
         self.phase = 'waiting_quantity_menu'
         self.deadline = self.clock() + STEP_TIMEOUT
         local sent, err = pcall(self._respond, self, ITEM_INDEX * 32 + 3, 0, true)
@@ -423,10 +425,10 @@ function Runner:tick()
                 self.phase = 'cooldown'
                 self.next_at = now + PURCHASE_DELAY
             end
-        elseif count ~= self.before then
-            self:_finish('Partial/unexpected Inventory change; purchase result uncertain', false)
+        elseif count < self.before or count > self.before + self.batch then
+            self:_finish('Unexpected Inventory change; purchase result uncertain', false)
         elseif now >= self.deadline then
-            self:_finish('Purchase not confirmed; refusing to resend it', false)
+            self:_finish(string.format('Purchase not fully confirmed (%d/%d delivered); refusing to resend it', count - self.before, self.batch), false)
         end
     end
 end
