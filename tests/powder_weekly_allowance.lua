@@ -31,7 +31,10 @@ local function check(allowance, expected, room, requested)
         assert(not runner.active and #responses == 1)
     end
 end
-check(100000, 99)
+check(100000, 5643)
+check(100000, 9999, 10000)
+check(100000, 500, 5643, 500)
+check(50000, 5000)
 check(450, 45)
 check(0, nil)
 check(nil, nil)
