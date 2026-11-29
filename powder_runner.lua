@@ -172,20 +172,19 @@ function Runner:status()
     end
 end
 
--- Return nil unless the Unity NPC provided the expected 0x034 member menu
--- with valid 32-byte event parameters. Read from the event's third and fourth
--- arguments, the accolades and remaining weekly exchange allowance.
-function Runner:_read_funds(id, packet)
+-- The initial member menu provides the balance, not the weekly allowance.
+function Runner:_read_balance(id, packet)
     if id ~= 0x034 or type(packet) ~= 'table' then return nil end
-    local params = packet['Menu Parameters']
-    if type(params) ~= 'string' or #params < 16 then return nil end
-    local accolades = uint32_le(params, 9)
-    local allowance = uint32_le(params, 13)
-    -- Treat missing/bogus data as unknown, not as zero or available funds.
-    if not accolades or not allowance or accolades > 1000000 or allowance > 1000000 then
-        return nil
-    end
-    return math.min(accolades, allowance), accolades, allowance
+    local accolades = uint32_le(packet['Menu Parameters'], 9)
+    if not accolades or accolades > 1000000 then return nil end
+    return accolades
+end
+
+-- The item-shop update carries remaining weekly allowance at raw offset 0x10.
+function Runner:_read_allowance(data)
+    local allowance = uint32_le(data, 0x10 + 1)
+    if not allowance or allowance > 100000 then return nil end
+    return allowance
 end
 
 function Runner:start(requested)
@@ -299,26 +298,13 @@ function Runner:on_incoming(id, data, injected, blocked)
             return true
         end
 
-        local available, accolades, allowance = self:_read_funds(id, packet)
-        if not available then
-            self:_finish('Could not verify Unity accolades and weekly allowance from NPC; no purchase sent', false)
+        self.accolades = self:_read_balance(id, packet)
+        if self.accolades == nil then
+            self:_finish('Could not verify Unity accolades from NPC; no purchase sent', false)
             return true
         end
-
-        local _, room = self:_stock()
-        if not room then
-            self:_finish('Inventory unavailable while checking Unity menu', false)
-            return true
-        end
-        local remaining = self.requested and (self.requested - self.total) or STACK_SIZE
-        local qty = math.min(STACK_SIZE, math.floor(available / COST), room, remaining)
-        if qty < 1 then
-            self:_finish(string.format('No more Prize Powder affordable/allowed (accolades=%d, weekly remaining=%d, room=%d)',
-                accolades, allowance, room), true)
-            return true
-        end
-
-        self.batch = qty
+        self.allowance = nil
+        self.batch = nil
         self.phase = 'waiting_item_menu'
         self.deadline = self.clock() + STEP_TIMEOUT
         local sent, err = pcall(self._respond, self, 10, 0, true)
@@ -341,6 +327,25 @@ function Runner:on_incoming(id, data, injected, blocked)
     end
 
     if id == 0x05C and self.phase == 'waiting_item_menu' then
+        local allowance = self:_read_allowance(data)
+        if allowance == nil then
+            self:_finish('Could not verify weekly allowance from Unity item menu; no purchase sent', false)
+            return true
+        end
+        self.allowance = allowance
+        local _, room = self:_stock()
+        if room == nil then
+            self:_finish('Inventory unavailable while checking Unity menu', false)
+            return true
+        end
+        local remaining = self.requested and (self.requested - self.total) or STACK_SIZE
+        local qty = math.min(STACK_SIZE, math.floor(math.min(self.accolades, allowance) / COST), room, remaining)
+        if qty < 1 then
+            self:_finish(string.format('No more Prize Powder affordable/allowed (accolades=%d, weekly remaining=%d, room=%d)',
+                self.accolades, allowance, room), true)
+            return true
+        end
+        self.batch = qty
         self.phase = 'waiting_quantity_menu'
         self.deadline = self.clock() + STEP_TIMEOUT
         local sent, err = pcall(self._respond, self, ITEM_INDEX * 32 + 3, 0, true)
