@@ -19,7 +19,7 @@ local function menu_packet(e, overrides)
         ['NPC Index'] = 44,
         ['Menu ID'] = specs[e.zone].menu,
         ['Menu Parameters'] = u32(0) .. u32(7) .. u32(e.accolades)
-            .. u32(e.allowance) .. string.rep(string.char(0),16),
+            .. u32(0) .. string.rep(string.char(0),16),
     }
     for k,v in pairs(overrides or {}) do packet[k] = v end
     return packet
@@ -83,11 +83,16 @@ end
 local function menu(r,e,overrides)
     return r:on_incoming(0x034,menu_packet(e,overrides),false,false)
 end
-local function send_steps(r)
+local function shop_packet(e, seq)
+    return string.char(92, 4, seq or 12, 77)
+        .. string.rep(string.char(0),12) .. u32(e.allowance)
+        .. string.rep(string.char(0),16)
+end
+local function send_steps(r,e)
     assert(r.phase=='waiting_item_menu')
-    assert(r:on_incoming(0x05C,{},false,false)==true)
+    assert(r:on_incoming(0x05C,shop_packet(e,12),false,false)==true)
     assert(r.phase=='waiting_quantity_menu')
-    assert(r:on_incoming(0x05C,{},false,false)==true)
+    assert(r:on_incoming(0x05C,shop_packet(e,13),false,false)==true)
     assert(r.phase=='waiting_delivery')
 end
 
@@ -100,7 +105,7 @@ for zone in pairs(specs) do
     assert(r:on_incoming(0x034,{['NPC']=901,['NPC Index']=45},false,false)==nil)
     assert(menu(r,e)==true)
     assert(e.sends[#e.sends]['Option Index']==10)
-    send_steps(r)
+    send_steps(r,e)
     assert(e.sends[#e.sends]['Option Index']==8192+12*32+4)
     assert(e.sends[#e.sends]['_unknown1']==0)
     e.powder=1
@@ -118,8 +123,9 @@ do
     assert(r:start())
     poke(r,e)
     menu(r,e)
+    assert(r.batch==nil)
+    send_steps(r,e)
     assert(r.batch==25)
-    send_steps(r)
     assert(e.sends[#e.sends]['Option Index']==8192+12*32+4)
     assert(e.sends[#e.sends]['_unknown1']==3)
     e.powder=25
@@ -130,6 +136,7 @@ do
     assert(r.total==25 and r:is_active())
     poke(r,e)
     menu(r,e)
+    assert(r:on_incoming(0x05C,shop_packet(e),false,false)==true)
     assert(not r:is_active() and r.total==25)
     assert(count(e,0x05B,0)==2)
 end
@@ -140,8 +147,9 @@ do
     assert(r:start())
     poke(r,e)
     menu(r,e)
+    assert(r.batch==nil)
+    send_steps(r,e)
     assert(r.batch==99)
-    send_steps(r)
     assert(e.sends[#e.sends]['Option Index']==3*8192+12*32+4)
     assert(e.sends[#e.sends]['_unknown1']==12)
 end
@@ -153,8 +161,9 @@ do
     assert(r:start())
     poke(r,e)
     menu(r,e)
+    assert(r:on_incoming(0x05C,shop_packet(e),false,false)==true)
     assert(not r:is_active())
-    assert(count(e,0x05B,10)==0)
+    assert(count(e,0x05B,10)==1 and count(e,0x05B,387)==0)
 end
 do
     local r,e=mock()
@@ -179,8 +188,8 @@ do
     assert(r:start(1))
     poke(r,e)
     menu(r,e)
-    local first=string.char(92, 4, 12, 77) .. string.rep(string.char(0),32)
-    local second=string.char(92, 4, 13, 77) .. string.rep(string.char(0),32)
+    local first=shop_packet(e,12)
+    local second=shop_packet(e,13)
     assert(r:on_incoming(0x05C,first,false,false)==true)
     assert(r.phase=='waiting_quantity_menu')
     assert(r:on_incoming(0x05C,first,false,false)==nil)
@@ -208,7 +217,7 @@ do
     assert(r:start(99))
     poke(r,e)
     menu(r,e)
-    send_steps(r)
+    send_steps(r,e)
     local sent=count(e,0x05B)
     e.now=r.deadline
     r:tick()
@@ -231,3 +240,6 @@ do
 end
 
 print('powder_runner: all mocked Unity transaction tests passed')
+
+-- Run weekly allowance regressions as part of the existing CI entry point.
+dofile('tests/powder_weekly_allowance.lua')
