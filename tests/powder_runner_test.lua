@@ -51,7 +51,14 @@ local function mock(zone)
             end,
             get_items = function()
                 local inv = {max=80, count=e.used}
-                if e.powder > 0 then inv[1] = {id=5945, count=e.powder} end
+                local powder = e.powder
+                local slot = 1
+                while powder > 0 do
+                    local stack = math.min(99, powder)
+                    inv[slot] = {id=5945, count=stack}
+                    powder = powder - stack
+                    slot = slot + 1
+                end
                 return {inventory=inv}
             end,
         },
@@ -141,10 +148,10 @@ do
     assert(count(e,0x05B,0)==2)
 end
 
--- Full batch of 99 encodes quantity across option and unknown1.
+-- Explicit batch of 99 encodes quantity across option and unknown1.
 do
     local r,e=mock()
-    assert(r:start())
+    assert(r:start(99))
     poke(r,e)
     menu(r,e)
     assert(r.batch==nil)
@@ -152,6 +159,52 @@ do
     assert(r.batch==99)
     assert(e.sends[#e.sends]['Option Index']==3*8192+12*32+4)
     assert(e.sends[#e.sends]['_unknown1']==12)
+end
+
+-- Maximum purchase spans all available slots; partial inventory updates
+-- must not cause an early abort or a second purchase request.
+do
+    local r,e=mock()
+    e.accolades=99999
+    e.allowance=100000
+    e.used=29
+    assert(r:start())
+    poke(r,e)
+    menu(r,e)
+    send_steps(r,e)
+    assert(r.batch==5049)
+    assert(e.sends[#e.sends]['Option Index']==8192+12*32+4)
+    assert(e.sends[#e.sends]['_unknown1']==631)
+    local sent=count(e,0x05B)
+    e.powder=99
+    e.used=30
+    r:tick()
+    assert(r:is_active() and r.total==0 and count(e,0x05B)==sent)
+    e.powder=5049
+    e.used=80
+    r:tick()
+    assert(r.total==5049)
+    e.now=r.next_at
+    r:tick()
+    assert(not r:is_active())
+end
+
+-- Partial delivery timeout never resends the quantity request.
+do
+    local r,e=mock()
+    assert(r:start(500))
+    poke(r,e)
+    menu(r,e)
+    send_steps(r,e)
+    assert(r.batch==500)
+    local sent=count(e,0x05B)
+    e.powder=99
+    e.used=11
+    r:tick()
+    assert(r:is_active())
+    e.now=r.deadline
+    r:tick()
+    assert(not r:is_active() and count(e,0x05B)==sent+1)
 end
 
 -- Insufficient funds/weekly allowance and bad metadata exit before sending.
